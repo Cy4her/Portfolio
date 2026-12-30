@@ -6,6 +6,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let activeAudio = null;
   let activeCard = null;
+  let playRequest = 0;
 
   function formatTime(seconds) {
     if (!Number.isFinite(seconds)) {
@@ -317,6 +318,7 @@ document.addEventListener("DOMContentLoaded", () => {
     playButton.addEventListener(
       "click",
       async () => {
+        const request = ++playRequest;
         if (!audio.paused) {
           audio.pause();
 
@@ -335,14 +337,21 @@ document.addEventListener("DOMContentLoaded", () => {
           pauseActiveTrack();
         }
 
+        activeAudio = audio;
+        activeCard = card;
         try {
           await audio.play();
-
-          activeAudio = audio;
-          activeCard = card;
+          if (request !== playRequest) {
+            if (activeAudio !== audio) audio.pause();
+            return;
+          }
 
           setPlayingAppearance(card);
         } catch (error) {
+          if (request === playRequest) {
+            setPausedAppearance(card);
+            activeAudio = null; activeCard = null;
+          }
           console.error(
             "Audio playback failed:",
             error

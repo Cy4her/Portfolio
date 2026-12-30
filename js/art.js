@@ -74,6 +74,9 @@ document.addEventListener("DOMContentLoaded", () => {
     showArtwork(index);
 
     lightbox.hidden = false;
+    document.querySelector("main").inert = true;
+    document.querySelector(".navbar").inert = true;
+    document.querySelector(".skip-link").inert = true;
     document.body.classList.add("lightbox-open");
 
     lightbox.querySelector(".lightbox-close")?.focus();
@@ -81,9 +84,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function closeLightbox() {
     lightbox.hidden = true;
+    document.querySelector("main").inert = false;
+    document.querySelector(".navbar").inert = false;
+    document.querySelector(".skip-link").inert = false;
     document.body.classList.remove("lightbox-open");
 
-    lightboxImage.src = "";
+    lightboxImage.removeAttribute("src");
 
     lastFocusedElement?.focus();
   }
@@ -102,7 +108,7 @@ document.addEventListener("DOMContentLoaded", () => {
         Desktop:
         Clicking opens the lightbox immediately.
       */
-      if (!mobileQuery.matches) {
+      if (!mobileQuery.matches || event.detail === 0) {
         openLightbox(index, button);
         return;
       }
@@ -158,6 +164,12 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    if (event.key === "Tab") {
+      const buttons = [...lightbox.querySelectorAll("button:not([disabled])")];
+      const first = buttons[0], last = buttons.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
     if (event.key === "Escape") {
       closeLightbox();
     }

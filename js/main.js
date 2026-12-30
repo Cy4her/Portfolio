@@ -1,121 +1,40 @@
 "use strict";
-
 document.addEventListener("DOMContentLoaded", () => {
-  document.body.classList.add("loaded");
-
   const navbar = document.querySelector(".navbar");
-
-  if (!navbar) {
-    return;
+  const nav = navbar?.querySelector("nav");
+  if (!nav) return;
+  const mobile = window.matchMedia("(max-width: 850px)");
+  const toggle = document.createElement("button");
+  toggle.className = "menu-toggle";
+  toggle.type = "button";
+  toggle.setAttribute("aria-controls", nav.id);
+  toggle.innerHTML = "<span></span><span></span><span></span>";
+  navbar.append(toggle);
+  const brand = navbar.querySelector(".brand");
+  const content = Array.from(document.body.children).filter(el => el !== navbar && el.matches("main, section, footer, .skip-link"));
+  function setMenu(open, restore = false) {
+    navbar.classList.toggle("menu-open", open);
+    document.body.classList.toggle("menu-open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
+    nav.inert = mobile.matches && !open;
+    content.forEach(el => { el.inert = open; });
+    if (open) nav.querySelector("a")?.focus();
+    if (restore) toggle.focus();
   }
-
-  let menuToggle = navbar.querySelector(".menu-toggle");
-  const navigation = navbar.querySelector("nav");
-
-  if (!navigation) {
-    return;
-  }
-
-  /*
-    Create the hamburger button automatically
-    if it is not already present in the HTML.
-  */
-  if (!menuToggle) {
-    menuToggle = document.createElement("button");
-
-    menuToggle.className = "menu-toggle";
-    menuToggle.type = "button";
-    menuToggle.setAttribute("aria-label", "Open navigation menu");
-    menuToggle.setAttribute("aria-expanded", "false");
-
-    menuToggle.innerHTML = `
-      <span></span>
-      <span></span>
-      <span></span>
-    `;
-
-    navbar.appendChild(menuToggle);
-  }
-
-  function openMenu() {
-    navbar.classList.add("menu-open");
-    document.body.classList.add("menu-open");
-
-    menuToggle.setAttribute("aria-expanded", "true");
-    menuToggle.setAttribute("aria-label", "Close navigation menu");
-  }
-
-  function closeMenu() {
-    navbar.classList.remove("menu-open");
-    document.body.classList.remove("menu-open");
-
-    menuToggle.setAttribute("aria-expanded", "false");
-    menuToggle.setAttribute("aria-label", "Open navigation menu");
-  }
-
-  function toggleMenu() {
-    if (navbar.classList.contains("menu-open")) {
-      closeMenu();
-    } else {
-      openMenu();
+  setMenu(false);
+  document.body.classList.add("js-ready");
+  toggle.addEventListener("click", () => setMenu(!navbar.classList.contains("menu-open"), navbar.classList.contains("menu-open")));
+  nav.querySelectorAll("a").forEach(a => a.addEventListener("click", () => setMenu(false)));
+  mobile.addEventListener("change", () => setMenu(false));
+  document.addEventListener("keydown", event => {
+    if (!navbar.classList.contains("menu-open")) return;
+    if (event.key === "Escape") { event.preventDefault(); setMenu(false, true); }
+    if (event.key === "Tab") {
+      const items = [brand, ...nav.querySelectorAll("a"), toggle].filter(Boolean);
+      const first = items[0], last = items.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
-  }
-
-  menuToggle.addEventListener("click", toggleMenu);
-
-  navigation.querySelectorAll("a").forEach((link) => {
-    link.addEventListener("click", closeMenu);
-  });
-
-  document.addEventListener("keydown", (event) => {
-    if (
-      event.key === "Escape" &&
-      navbar.classList.contains("menu-open")
-    ) {
-      closeMenu();
-      menuToggle.focus();
-    }
-  });
-
-  window.addEventListener("resize", () => {
-    if (window.innerWidth > 850) {
-      closeMenu();
-    }
-  });
-});
-
-/* =========================================
-   DIGITAL LOGIC REPORT TOGGLE
-   ========================================= */
-
-document.addEventListener("DOMContentLoaded", () => {
-  const reportButtons =
-    document.querySelectorAll(".toggle-reports");
-
-  reportButtons.forEach((button) => {
-    const reportListId =
-      button.getAttribute("aria-controls");
-
-    const reportList =
-      document.getElementById(reportListId);
-
-    if (!reportList) {
-      return;
-    }
-
-    button.addEventListener("click", () => {
-      const isOpen =
-        reportList.classList.toggle("show");
-
-      button.setAttribute(
-        "aria-expanded",
-        String(isOpen)
-      );
-
-      button.textContent =
-        isOpen
-          ? "Hide Reports"
-          : "View Reports";
-    });
   });
 });
