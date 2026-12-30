@@ -756,3 +756,5 @@
     font-size: 7px;
   }
 }
+body.lightbox-open { overflow: hidden; }
+@media (max-width: 650px) { .art-description, .collection-header p { font-size: 14px; } .art-page .back-link, .art-page .section-label, .collection-header span, .piece-overlay strong, .piece-overlay small, .lightbox-caption span, .lightbox-caption p { font-size: 11px; } .lightbox-caption h3 { font-size: 15px; } .lightbox-close, .lightbox-arrow { min-width: 44px; min-height: 44px; } }

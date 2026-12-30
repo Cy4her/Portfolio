@@ -977,3 +977,5 @@
     transform: scale(0.27);
   }
 }
+/* Keep angled cards; allow text to wrap at narrow widths. */
+@media (max-width: 650px) { .project-box { height: auto; min-height: 112px; padding-right: 26px; } .project-text { max-width: none; } .project-text h3 { font-size: 15px; } .project-text p { font-size: 12px; max-width: 100%; } .projects-title p { font-size: 15px; } }

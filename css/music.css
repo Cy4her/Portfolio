@@ -869,3 +869,4 @@
       34px;
   }
 }
+@media (max-width: 650px) { .music-description, .track-description { font-size: 14px; } .track-category, .file-format, .music-page .back-link, .music-page .section-label, .track-card.is-playing::after, .time-display, .volume-value { font-size: 11px; } .player-lower-row { flex-wrap: wrap; } .track-heading { gap: 8px; } }

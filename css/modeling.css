@@ -562,3 +562,5 @@
     font-size: 14px;
   }
 }
+ .model-status { margin: 0 0 12px; color: #555; font-size: 12px; line-height: 1.5; } .model-status.error { color: #9c2525; } .model-status.loaded { color: #126c53; }
+@media (max-width: 650px) { .modeling-title > p:last-child, .model-description { font-size: 14px; } .model-category, .model-tags span, .model-download, .interaction-label, .back-link, .section-label { font-size: 11px; } }

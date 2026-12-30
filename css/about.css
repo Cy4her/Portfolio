@@ -137,3 +137,4 @@
     padding: 45px 28px 70px;
   }
 }
+@media (max-width: 850px) { .about-hero { padding-top:0; } .about-text { padding:145px 28px 45px; } .focus-grid { gap:28px; } .focus-grid article { padding-left:20px; } }
