@@ -1,0 +1,479 @@
+/* USER CODE BEGIN Header */
+/**
+ * @file    main.c
+ * @brief   EEE172 Final Project - MPU-6050 calibrated gyroscope
+ *          with X/Y/Z rotation detection
+ *
+ * Board: STM32 NUCLEO-F303K8
+ * MPU-6050: VCC->3V3, GND->GND, SCL->PB6, SDA->PB7
+ * I2C1: 100 kHz (timing from working project)
+ * USART2: ST-LINK virtual COM port, 38400 baud
+ * LED: PB3, HIGH = ON after successful calibration
+ *
+ * Keep the MPU-6050 STILL when the board starts or resets.
+ * This version identifies the DOMINANT rotation axis and direction.
+ * It is not a separate finite state machine.
+ */
+/* USER CODE END Header */
+
+#include "main.h"
+
+/* USER CODE BEGIN Includes */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+/* USER CODE END Includes */
+
+/* USER CODE BEGIN PD */
+/* MPU-6050 I2C addresses and registers. */
+#define MPU6050_ADDR_1          0x68U
+#define MPU6050_ADDR_2          0x69U
+#define MPU6050_WHO_AM_I        0x75U
+#define MPU6050_PWR_MGMT_1      0x6BU
+#define MPU6050_GYRO_CONFIG     0x1BU
+#define MPU6050_GYRO_XOUT_H     0x43U
+#define MPU6050_DEVICE_ID       0x68U
+
+/* +/-250 deg/s range -> 131 raw counts per deg/s. */
+#define GYRO_SENSITIVITY        131L
+
+/* Calibration: 500 stationary samples, sampled every 5 ms. */
+#define CALIBRATION_SAMPLES     500U
+#define CALIBRATION_DELAY_MS    5U
+#define MAX_CAL_RANGE_RAW       (5L * GYRO_SENSITIVITY)
+
+/* NEW: Motion threshold = 5 deg/s in raw counts.
+ * Change 5L to a different threshold after we evaluate testing.
+ */
+#define MOTION_THRESHOLD_DPS    5L
+#define MOTION_THRESHOLD_RAW    (MOTION_THRESHOLD_DPS * GYRO_SENSITIVITY)
+
+/* Retain settings from your working project. */
+#define SAMPLE_INTERVAL_MS      200U
+#define I2C_TIMEOUT             100U
+#define UART_TIMEOUT            1000U
+#define LED_PORT                GPIOB
+#define LED_PIN                 GPIO_PIN_3
+/* USER CODE END PD */
+
+/* HAL peripheral handles. */
+I2C_HandleTypeDef hi2c1;
+UART_HandleTypeDef huart2;
+
+/* USER CODE BEGIN PV */
+static uint16_t mpu6050_address = 0;
+static int32_t gyro_bias_x = 0;
+static int32_t gyro_bias_y = 0;
+static int32_t gyro_bias_z = 0;
+static uint8_t gyro_ready = 0;
+static char uart_buffer[160];
+/* USER CODE END PV */
+
+/* Function prototypes. */
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_I2C1_Init(void);
+static void MX_USART2_UART_Init(void);
+
+/* USER CODE BEGIN PFP */
+static void UART_Print(const char *message);
+static uint8_t MPU6050_Init(void);
+static HAL_StatusTypeDef MPU6050_ReadGyro(int16_t *x, int16_t *y, int16_t *z);
+static uint8_t MPU6050_Calibrate(void);
+static void FormatGyroDps(char *output, size_t size, int32_t raw_value);
+static const char *DetectMotion(int32_t x, int32_t y, int32_t z);
+/* USER CODE END PFP */
+
+/* USER CODE BEGIN 0 */
+
+/* Send a null-terminated text message to the PC. */
+static void UART_Print(const char *message)
+{
+    HAL_UART_Transmit(&huart2, (uint8_t *)message,
+                      (uint16_t)strlen(message), UART_TIMEOUT);
+}
+
+/* Format a raw rate with two decimal places, without float printf. */
+static void FormatGyroDps(char *output, size_t size, int32_t raw_value)
+{
+    int32_t value_100 = (raw_value * 100L) / GYRO_SENSITIVITY;
+    uint32_t mag = (value_100 < 0)
+                   ? (uint32_t)(-value_100) : (uint32_t)value_100;
+
+    snprintf(output, size, "%s%lu.%02lu",
+             (value_100 < 0) ? "-" : "",
+             (unsigned long)(mag / 100U),
+             (unsigned long)(mag % 100U));
+}
+
+/* Find the sensor, check identity, wake up, configure +/-250 deg/s. */
+static uint8_t MPU6050_Init(void)
+{
+    HAL_StatusTypeDef status;
+    uint8_t who_am_i = 0;
+    uint8_t value = 0;
+
+    UART_Print("\r\nChecking MPU-6050 connection...\r\n");
+    mpu6050_address = 0;
+
+    if (HAL_I2C_IsDeviceReady(&hi2c1, (MPU6050_ADDR_1 << 1),
+                              3, I2C_TIMEOUT) == HAL_OK)
+    {
+        mpu6050_address = (MPU6050_ADDR_1 << 1);
+    }
+    else if (HAL_I2C_IsDeviceReady(&hi2c1, (MPU6050_ADDR_2 << 1),
+                                   3, I2C_TIMEOUT) == HAL_OK)
+    {
+        mpu6050_address = (MPU6050_ADDR_2 << 1);
+    }
+
+    if (mpu6050_address == 0)
+    {
+        UART_Print("ERROR: MPU-6050 not detected! Check wiring.\r\n");
+        return 0;
+    }
+
+    snprintf(uart_buffer, sizeof(uart_buffer),
+             "I2C device found at address: 0x%02X\r\n",
+             (unsigned int)(mpu6050_address >> 1));
+    UART_Print(uart_buffer);
+
+    status = HAL_I2C_Mem_Read(&hi2c1, mpu6050_address,
+                              MPU6050_WHO_AM_I, I2C_MEMADD_SIZE_8BIT,
+                              &who_am_i, 1, I2C_TIMEOUT);
+    if (status != HAL_OK || who_am_i != MPU6050_DEVICE_ID)
+    {
+        UART_Print("ERROR: MPU-6050 identity check failed!\r\n");
+        return 0;
+    }
+    UART_Print("SUCCESS: MPU-6050 identity verified (0x68)!\r\n");
+
+    /* Wake from sleep. */
+    value = 0x00;
+    status = HAL_I2C_Mem_Write(&hi2c1, mpu6050_address,
+                               MPU6050_PWR_MGMT_1, I2C_MEMADD_SIZE_8BIT,
+                               &value, 1, I2C_TIMEOUT);
+    if (status != HAL_OK)
+    {
+        UART_Print("ERROR: Could not wake the MPU-6050!\r\n");
+        return 0;
+    }
+    HAL_Delay(100);
+
+    /* Set the +/-250 deg/s full scale range (131 LSB / deg/s). */
+    value = 0x00;
+    status = HAL_I2C_Mem_Write(&hi2c1, mpu6050_address,
+                               MPU6050_GYRO_CONFIG, I2C_MEMADD_SIZE_8BIT,
+                               &value, 1, I2C_TIMEOUT);
+    if (status != HAL_OK)
+    {
+        UART_Print("ERROR: Gyroscope configuration failed!\r\n");
+        return 0;
+    }
+    HAL_Delay(200);
+    UART_Print("Gyroscope initialized: +/-250 deg/s.\r\n");
+    return 1;
+}
+
+/* Read six bytes: XH XL YH YL ZH ZL. */
+static HAL_StatusTypeDef MPU6050_ReadGyro(int16_t *x, int16_t *y, int16_t *z)
+{
+    uint8_t data[6];
+    HAL_StatusTypeDef status = HAL_I2C_Mem_Read(
+        &hi2c1, mpu6050_address, MPU6050_GYRO_XOUT_H,
+        I2C_MEMADD_SIZE_8BIT, data, 6, I2C_TIMEOUT);
+
+    if (status != HAL_OK)
+    {
+        return status;
+    }
+
+    *x = (int16_t)(((uint16_t)data[0] << 8) | data[1]);
+    *y = (int16_t)(((uint16_t)data[2] << 8) | data[3]);
+    *z = (int16_t)(((uint16_t)data[4] << 8) | data[5]);
+    return HAL_OK;
+}
+
+/* Measure the stationary zero-rate offset of each axis. */
+static uint8_t MPU6050_Calibrate(void)
+{
+    int32_t sum_x = 0, sum_y = 0, sum_z = 0;
+    int32_t min_x = 32767, min_y = 32767, min_z = 32767;
+    int32_t max_x = -32768, max_y = -32768, max_z = -32768;
+    int16_t x, y, z;
+    char x_text[24], y_text[24], z_text[24];
+
+    UART_Print("\r\nGYROSCOPE CALIBRATION\r\n");
+    UART_Print("KEEP THE SENSOR STILL during calibration!\r\n");
+    HAL_Delay(1500);
+    UART_Print("Collecting 500 stationary samples...\r\n");
+
+    for (uint32_t i = 0; i < CALIBRATION_SAMPLES; ++i)
+    {
+        if (MPU6050_ReadGyro(&x, &y, &z) != HAL_OK)
+        {
+            UART_Print("ERROR: Calibration I2C read failed!\r\n");
+            return 0;
+        }
+
+        sum_x += x;
+        sum_y += y;
+        sum_z += z;
+        if (x < min_x) min_x = x;
+        if (y < min_y) min_y = y;
+        if (z < min_z) min_z = z;
+        if (x > max_x) max_x = x;
+        if (y > max_y) max_y = y;
+        if (z > max_z) max_z = z;
+        HAL_Delay(CALIBRATION_DELAY_MS);
+    }
+
+    /* Reject a calibration that was performed while moving. */
+    if ((max_x - min_x) > MAX_CAL_RANGE_RAW ||
+        (max_y - min_y) > MAX_CAL_RANGE_RAW ||
+        (max_z - min_z) > MAX_CAL_RANGE_RAW)
+    {
+        UART_Print("ERROR: Sensor moved during calibration.\r\n");
+        UART_Print("Keep it still and press RESET to retry.\r\n");
+        return 0;
+    }
+
+    gyro_bias_x = sum_x / (int32_t)CALIBRATION_SAMPLES;
+    gyro_bias_y = sum_y / (int32_t)CALIBRATION_SAMPLES;
+    gyro_bias_z = sum_z / (int32_t)CALIBRATION_SAMPLES;
+
+    FormatGyroDps(x_text, sizeof(x_text), gyro_bias_x);
+    FormatGyroDps(y_text, sizeof(y_text), gyro_bias_y);
+    FormatGyroDps(z_text, sizeof(z_text), gyro_bias_z);
+    snprintf(uart_buffer, sizeof(uart_buffer),
+             "Bias X: %s  Y: %s  Z: %s deg/s\r\n",
+             x_text, y_text, z_text);
+    UART_Print(uart_buffer);
+    UART_Print("CALIBRATION SUCCESSFUL!\r\n");
+    return 1;
+}
+
+/* NEW: Determine which axis is rotating the fastest, and its sign.
+ * Uses calibrated raw readings, so no floating-point calculations.
+ * If every axis is below 5 deg/s, report STATIONARY.
+ */
+static const char *DetectMotion(int32_t x, int32_t y, int32_t z)
+{
+    int32_t ax = (x < 0) ? -x : x;
+    int32_t ay = (y < 0) ? -y : y;
+    int32_t az = (z < 0) ? -z : z;
+
+    if (ax < MOTION_THRESHOLD_RAW &&
+        ay < MOTION_THRESHOLD_RAW &&
+        az < MOTION_THRESHOLD_RAW)
+    {
+        return "STATIONARY";
+    }
+
+    /* If two axes tie, X wins over Y, and Y wins over Z. */
+    if (ax >= ay && ax >= az)
+    {
+        return (x >= 0) ? "X_POSITIVE_ROTATION" : "X_NEGATIVE_ROTATION";
+    }
+    if (ay >= az)
+    {
+        return (y >= 0) ? "Y_POSITIVE_ROTATION" : "Y_NEGATIVE_ROTATION";
+    }
+    return (z >= 0) ? "Z_POSITIVE_ROTATION" : "Z_NEGATIVE_ROTATION";
+}
+
+/* USER CODE END 0 */
+
+int main(void)
+{
+    /* USER CODE BEGIN 1 */
+    int16_t raw_x = 0, raw_y = 0, raw_z = 0;
+    int32_t corrected_x = 0, corrected_y = 0, corrected_z = 0;
+    char x_text[24], y_text[24], z_text[24];
+    const char *motion;
+    /* USER CODE END 1 */
+
+    HAL_Init();
+    SystemClock_Config();
+    MX_GPIO_Init();
+    MX_I2C1_Init();
+    MX_USART2_UART_Init();
+
+    /* USER CODE BEGIN 2 */
+    HAL_GPIO_WritePin(LED_PORT, LED_PIN, GPIO_PIN_RESET);
+    HAL_Delay(200);
+    UART_Print("\r\n========================================\r\n");
+    UART_Print("EEE172 FINAL PROJECT\r\n");
+    UART_Print("FIRMWARE VERSION: MOTION_V3\r\n");
+    UART_Print("========================================\r\n");
+
+    gyro_ready = MPU6050_Init();
+    if (gyro_ready)
+    {
+        gyro_ready = MPU6050_Calibrate();
+    }
+
+    if (gyro_ready)
+    {
+        HAL_GPIO_WritePin(LED_PORT, LED_PIN, GPIO_PIN_SET);
+        UART_Print("\r\nLIVE CALIBRATED READINGS + MOTION DETECTION\r\n");
+        UART_Print("Motion threshold: 5 deg/s\r\n");
+        UART_Print("Dominant axis determines the motion label.\r\n\r\n");
+    }
+    else
+    {
+        UART_Print("ERROR: Gyroscope not ready. Check wiring or press RESET.\r\n");
+    }
+    /* USER CODE END 2 */
+
+    /* USER CODE BEGIN WHILE */
+    while (1)
+    {
+        /* USER CODE END WHILE */
+        /* USER CODE BEGIN 3 */
+        if (gyro_ready)
+        {
+            if (MPU6050_ReadGyro(&raw_x, &raw_y, &raw_z) == HAL_OK)
+            {
+                /* STEP 1: Subtract calibrated stationary offsets. */
+                corrected_x = (int32_t)raw_x - gyro_bias_x;
+                corrected_y = (int32_t)raw_y - gyro_bias_y;
+                corrected_z = (int32_t)raw_z - gyro_bias_z;
+
+                /* STEP 2: Convert gyro values into display text. */
+                FormatGyroDps(x_text, sizeof(x_text), corrected_x);
+                FormatGyroDps(y_text, sizeof(y_text), corrected_y);
+                FormatGyroDps(z_text, sizeof(z_text), corrected_z);
+
+                /* STEP 3: Identify movement along the dominant axis. */
+                motion = DetectMotion(corrected_x, corrected_y, corrected_z);
+
+                /* STEP 4: Show measurements AND motion classification. */
+                snprintf(uart_buffer, sizeof(uart_buffer),
+                         "X: %s  Y: %s  Z: %s deg/s | Motion: %s\r\n",
+                         x_text, y_text, z_text, motion);
+                UART_Print(uart_buffer);
+            }
+            else
+            {
+                UART_Print("ERROR: Gyroscope read failed!\r\n");
+            }
+        }
+        HAL_Delay(SAMPLE_INTERVAL_MS);
+        /* USER CODE END 3 */
+    }
+}
+
+/* Same 8 MHz HSI clock configuration as the working project. */
+void SystemClock_Config(void)
+{
+    RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+    RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+    RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
+
+    RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+    RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+    RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+    RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
+    if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK |
+                                   RCC_CLOCKTYPE_SYSCLK |
+                                   RCC_CLOCKTYPE_PCLK1 |
+                                   RCC_CLOCKTYPE_PCLK2;
+    RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+    RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
+    RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_0) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_I2C1;
+    PeriphClkInit.I2c1ClockSelection = RCC_I2C1CLKSOURCE_HSI;
+    if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
+    {
+        Error_Handler();
+    }
+}
+
+/* Same I2C1 timing and filter settings as the working project. */
+static void MX_I2C1_Init(void)
+{
+    hi2c1.Instance = I2C1;
+    hi2c1.Init.Timing = 0x00201D2B;
+    hi2c1.Init.OwnAddress1 = 0;
+    hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+    hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+    hi2c1.Init.OwnAddress2 = 0;
+    hi2c1.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+    hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+    hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+    if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+    {
+        Error_Handler();
+    }
+    if (HAL_I2CEx_ConfigAnalogFilter(&hi2c1,
+                                     I2C_ANALOGFILTER_ENABLE) != HAL_OK)
+    {
+        Error_Handler();
+    }
+    if (HAL_I2CEx_ConfigDigitalFilter(&hi2c1, 0) != HAL_OK)
+    {
+        Error_Handler();
+    }
+}
+
+/* Same USART2 settings as the working project (38400, 8N1). */
+static void MX_USART2_UART_Init(void)
+{
+    huart2.Instance = USART2;
+    huart2.Init.BaudRate = 38400;
+    huart2.Init.WordLength = UART_WORDLENGTH_8B;
+    huart2.Init.StopBits = UART_STOPBITS_1;
+    huart2.Init.Parity = UART_PARITY_NONE;
+    huart2.Init.Mode = UART_MODE_TX_RX;
+    huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+    huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+    huart2.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
+    huart2.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
+    if (HAL_UART_Init(&huart2) != HAL_OK)
+    {
+        Error_Handler();
+    }
+}
+
+/* PB3 LED configuration from your working project. */
+static void MX_GPIO_Init(void)
+{
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_RESET);
+    GPIO_InitStruct.Pin = GPIO_PIN_3;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+}
+
+void Error_Handler(void)
+{
+    __disable_irq();
+    while (1)
+    {
+        /* Halt here if clock, I2C, or USART initialization fails. */
+    }
+}
+
+#ifdef USE_FULL_ASSERT
+void assert_failed(uint8_t *file, uint32_t line)
+{
+    (void)file;
+    (void)line;
+}
+#endif
